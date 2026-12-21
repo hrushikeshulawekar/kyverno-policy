@@ -1,0 +1,319 @@
+Kyverno Installation and Kubernetes Security Policy Implementation
+1. Introduction
+
+Kyverno is a Kubernetes-native policy engine used to enforce security, compliance, and configuration standards across Kubernetes clusters.
+
+Main capabilities
+Validation – Validate Kubernetes resources.
+Mutation – Automatically modify Kubernetes resources.
+Generation – Automatically generate Kubernetes resources.
+Image verification – Verify container image signatures and trust.
+
+This guide uses Kyverno v1.20 and CEL-based ValidatingPolicy.
+
+2. Prerequisites
+
+Ensure the following tools are installed:
+
+Kubernetes cluster (Minikube, Kind, EKS, AKS, or GKE).
+kubectl.
+Helm 3.
+Cluster administrator permissions.
+
+Verify Kubernetes:
+
+bash
+kubectl get nodes
+kubectl version
+helm version
+
+3. Install Kyverno using Helm
+Step 1: Add the Kyverno Helm repository
+bash
+helm repo add kyverno https://kyverno.github.io/kyverno/
+
+Step 2: Update Helm repositories
+bash
+helm repo update
+
+Step 3: Install Kyverno
+bash
+helm install kyverno kyverno/kyverno \
+  --namespace kyverno \
+  --create-namespace
+
+Step 4: Verify installation
+
+Check Kyverno Pods:
+
+bash
+kubectl get pods -n kyverno
+
+
+Check deployments:
+
+bash
+kubectl get deployments -n kyverno
+
+
+Check services:
+
+bash
+kubectl get services -n kyverno
+
+
+Check Kyverno version:
+
+bash
+kubectl get pods -n kyverno \
+  -o jsonpath='{range .items[*]}{.spec.containers[*].image}{"\n"}{end}'
+
+
+All required components should become ready.
+
+4. Understand Kyverno Policy Types
+
+Kyverno v1.20 uses CEL-based policy resources.
+
+Policy type	Purpose
+ValidatingPolicy	Validate Kubernetes resources
+MutatingPolicy	Modify Kubernetes resources
+GeneratingPolicy	Generate Kubernetes resources
+ImageValidatingPolicy	Validate container images
+DeletingPolicy	Delete resources based on policies
+
+Important: Legacy ClusterPolicy resources are no longer executed in Kyverno v1.20. Use the new CEL-based policy APIs.
+
+5. Create a Non-Root Security Policy
+Objective
+
+Prevent Kubernetes containers from running as root.
+
+Create a file:
+
+non-root.yaml
+
+yaml
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+
+metadata:
+  name: require-non-root
+
+spec:
+  validationActions:
+    - Deny
+
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+
+  validations:
+    - expression: >-
+        (object.spec.containers
+          + object.spec.?initContainers.orValue([])
+          + object.spec.?ephemeralContainers.orValue([])).all(
+            container,
+            container.?securityContext.?runAsNonRoot.orValue(false) == true
+          )
+
+      message: >-
+        Containers must set securityContext.runAsNonRoot to true.
+
+Understand the policy
+apiVersion: Uses the new Kyverno policy API.
+kind: ValidatingPolicy checks Kubernetes resources.
+validationActions: Deny rejects non-compliant requests.
+matchConstraints: Applies the policy to Pod creation and updates.
+validations: Contains the CEL validation expression.
+runAsNonRoot: Requires each container to explicitly enable non-root execution.
+
+The policy checks regular containers, init containers, and ephemeral containers.
+
+6. Apply the Non-Root Policy
+
+Apply:
+
+bash
+kubectl apply -f non-root.yaml
+
+
+Check:
+
+bash
+kubectl get validatingpolicies
+
+
+Describe:
+
+bash
+kubectl describe validatingpolicy require-non-root
+
+
+The policy should be accepted and become ready.
+
+7. Test the Non-Root Policy
+Test 1: Create a non-compliant Pod
+
+Create:
+
+test-pod.yaml
+
+yaml
+apiVersion: v1
+kind: Pod
+
+metadata:
+  name: test-pod
+
+spec:
+  containers:
+    - name: nginx
+      image: nginx
+
+
+Apply:
+
+bash
+kubectl apply -f test-pod.yaml
+
+
+Expected result:
+
+Kyverno should reject the Pod because it does not explicitly configure runAsNonRoot: true.
+
+Test 2: Create a compliant Pod
+
+Create:
+
+secure-pod.yaml
+
+yaml
+apiVersion: v1
+kind: Pod
+
+metadata:
+  name: secure-pod
+
+spec:
+  containers:
+    - name: test-container
+      image: busybox
+      command:
+        - sleep
+        - "3600"
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+
+
+Apply:
+
+bash
+kubectl apply -f secure-pod.yaml
+
+
+Expected result:
+
+Kyverno should allow the Pod because the container has non-root security settings.
+
+Verify:
+
+bash
+kubectl get pods
+
+
+Note: Successful admission does not guarantee the container will start. The selected image must support execution using the configured non-root UID.
+
+8. Useful Kyverno Commands
+
+Check policies:
+
+bash
+kubectl get validatingpolicies
+
+
+Describe a policy:
+
+bash
+kubectl describe validatingpolicy require-non-root
+
+
+Check Kyverno Pods:
+
+bash
+kubectl get pods -n kyverno
+
+
+Check Kyverno logs:
+
+bash
+kubectl logs -n kyverno \
+  deployment/kyverno-admission-controller
+
+
+Check Kubernetes events:
+
+bash
+kubectl get events -A \
+  --sort-by=.metadata.creationTimestamp
+
+9. Integrate Kyverno into CI/CD
+
+Kyverno can be integrated into Jenkins pipelines to validate Kubernetes manifests before deployment.
+
+Recommended DevSecOps pipeline:
+
+GitHub/GitLab – Source code management.
+Jenkins – CI/CD orchestration.
+SonarQube – Source code quality.
+Trivy – Container vulnerability scanning.
+Kyverno CLI – Kubernetes policy validation.
+Helm/ArgoCD – Kubernetes deployment.
+Kyverno admission controller – Cluster-level policy enforcement.
+
+Install the Kyverno CLI on the Jenkins agent and use it to test policy manifests before deployment.
+
+Example validation:
+
+bash
+kyverno apply non-root.yaml \
+  --resource secure-pod.yaml
+
+
+The CLI validation is a pre-deployment check. The Kubernetes admission controller independently enforces the policy when resources are submitted to the cluster.
+
+10. Production Security Policies to Implement Next
+
+After the non-root policy, implement these additional controls:
+
+Policy	Security objective
+Disallow privileged	Prevent privileged containers
+Require resource limits	Ensure CPU and memory limits
+Restrict registries	Allow approved image registries
+Disallow latest tag	Avoid unpinned image versions
+Require labels	Enforce organizational labels
+Disable privilege escalation	Restrict privilege escalation
+
+Each policy should be tested with both compliant and non-compliant Kubernetes resources before production enforcement.
+
+11. Official Documentation
+Kyverno documentation: https://kyverno.io/docs/
+Installation: https://kyverno.io/docs/installation/
+CEL migration guide: https://kyverno.io/docs/guides/migration-to-cel/
+ValidatingPolicy: https://kyverno.io/docs/policy-types/validating-policy/
+Kyverno CLI: https://kyverno.io/docs/kyverno-cli/
+Conclusion
+
+Kyverno provides Kubernetes-native policy enforcement for securing workloads and maintaining compliance.
+
+Using ValidatingPolicy and CEL in Kyverno v1.20 allows organizations to enforce security requirements consistently across CI/CD pipelines and Kubernetes clusters.
