@@ -157,6 +157,11 @@ Describe:
 bash
 kubectl describe validatingpolicy require-non-root
 
+delete:
+
+bash
+kubectl delete validatingpolicy require-non-root
+
 
 The policy should be accepted and become ready.
 
